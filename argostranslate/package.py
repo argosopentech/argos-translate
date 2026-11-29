@@ -8,6 +8,7 @@ import urllib.request
 import zipfile
 from http.client import HTTPException
 from pathlib import Path
+from tempfile import mkdtemp
 from threading import RLock
 
 import packaging.version
@@ -233,15 +234,79 @@ class Package(IPackage):
         """Update the package if a newer version is available."""
         for available_package in get_available_packages():
             if (
-                available_package.from_code == self.from_code
-                and available_package.to_code == self.to_code
+                available_package.from_code != self.from_code
+                or available_package.to_code != self.to_code
+                or packaging.version.parse(available_package.package_version)
+                <= packaging.version.parse(self.package_version)
             ):
-                if packaging.version.parse(
-                    available_package.package_version
-                ) > packaging.version.parse(self.package_version):
-                    new_package_path = available_package.download()
-                    uninstall(self)
-                    install_from_path(new_package_path)
+                continue
+            new_package_path = available_package.download()
+            from argostranslate.translate import get_installed_languages
+
+            # Staging lives inside the install filesystem, even when package_data_dir
+            # is a mount point. Keep it hidden from directory enumeration until cleanup.
+            with package_lock:
+                staging = Path(
+                    mkdtemp(prefix="argos-update-", dir=settings.package_data_dir)
+                )
+                backup = None
+                published = False
+                try:
+                    unpacked = staging / "new"
+                    unpacked.mkdir()
+                    with zipfile.ZipFile(new_package_path) as archive:
+                        archive.extractall(unpacked)
+                    replacements = get_installed_packages(unpacked)
+                    if len(replacements) != 1 or any(
+                        getattr(replacements[0], field)
+                        != getattr(available_package, field)
+                        for field in ("type", "from_code", "to_code", "package_version")
+                    ):
+                        raise ValueError(
+                            "Update archive does not contain the requested package"
+                        )
+                    replacement = replacements[0]
+                    destination = (
+                        settings.package_data_dir / replacement.package_path.name
+                    )
+                    if (
+                        destination.exists()
+                        and destination.resolve() != self.package_path.resolve()
+                    ):
+                        raise FileExistsError(
+                            f"Update destination already exists: {destination}"
+                        )
+                    # Additional package_dirs can be on another filesystem. Keep the
+                    # previous model beside its original path so rollback is a rename.
+                    backup = Path(
+                        mkdtemp(
+                            prefix="argos-update-previous-",
+                            dir=self.package_path.parent,
+                        )
+                    )
+                    backup.rmdir()
+                    self.package_path.rename(backup)
+                    try:
+                        replacement.package_path.rename(destination)
+                    except BaseException:
+                        try:
+                            backup.rename(self.package_path)
+                        except OSError as err:
+                            get_installed_languages.cache_clear()
+                            raise RuntimeError(
+                                f"Could not restore the old package; it is retained at {backup}"
+                            ) from err
+                        raise
+                    get_installed_languages.cache_clear()
+                    published = True
+                finally:
+                    try:
+                        if published and backup is not None:
+                            shutil.rmtree(backup)
+                    finally:
+                        # A failed rollback leaves a complete, discoverable old Package
+                        # at backup; only the separate unpacking directory is discarded.
+                        shutil.rmtree(staging)
 
     def get_readme(self) -> str | None:
         """Returns the text of the README.md in this package.
