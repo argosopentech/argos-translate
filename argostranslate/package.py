@@ -8,6 +8,7 @@ import urllib.request
 import zipfile
 from http.client import HTTPException
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import RLock
 
 import packaging.version
@@ -317,8 +318,17 @@ class AvailablePackage(IPackage):
             data = networking.get_from(self.links)
             if data is None:
                 raise Exception(f"Download failed for {str(self)}")
-            with open(filepath, "wb") as f:
-                f.write(data)
+            temporary_path = None
+            try:
+                with NamedTemporaryFile(
+                    dir=settings.downloads_dir, suffix=".tmp", delete=False
+                ) as download:
+                    temporary_path = Path(download.name)
+                    download.write(data)
+                temporary_path.replace(filepath)
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
         return filepath
 
     def install(self):
