@@ -664,8 +664,10 @@ def get_installed_languages() -> list[Language]:
                             )
 
     elif settings.model_provider == settings.ModelProvider.LIBRETRANSLATE:
-        # TODO: Add API key and custom URL support
-        libretranslate_api = apis.LibreTranslateAPI()
+        # TODO: Add custom URL support
+        libretranslate_api = apis.LibreTranslateAPI(
+            api_key=settings.libretranslate_api_key
+        )
         supported_languages = (
             libretranslate_api.languages()
         )  # [{"code":"en", "name":"English"}]
