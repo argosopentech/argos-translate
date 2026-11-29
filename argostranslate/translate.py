@@ -670,8 +670,13 @@ def get_installed_languages() -> list[Language]:
             libretranslate_api.languages()
         )  # [{"code":"en", "name":"English"}]
         languages = [Language(l["code"], l["name"]) for l in supported_languages]
-        for from_lang in languages:
+        for from_lang, language_info in zip(languages, supported_languages):
             for to_lang in languages:
+                if (
+                    "targets" in language_info
+                    and to_lang.code not in language_info["targets"]
+                ):
+                    continue
                 translation = LibreTranslateTranslation(
                     from_lang, to_lang, libretranslate_api
                 )
