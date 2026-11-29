@@ -42,6 +42,7 @@ jobs:
         run: >-
           python -m pytest --disable-socket -v
           tests/test_package.py
+          tests/test_download_cache.py
           tests/test_tokenizer.py
           tests/test_translate.py
           tests/test_cache_concurrency.py
