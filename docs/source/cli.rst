@@ -56,6 +56,27 @@ Translate longer text piped into ``argos-translate``::
     Texto para traducir
 
 
+Streaming standard input
+------------------------
+
+Use ``--stream`` for large documents or a producer that supplies text over time:
+
+.. code-block:: sh
+
+    argos-translate -f en -t es --stream < input.txt > translated.txt
+
+Each input line is translated independently and flushed to standard output as
+soon as its translation finishes. This avoids retaining the entire input and
+output document in memory and makes completed translations available while
+later lines are still being processed.
+
+Blank lines are retained. Each result ends with a newline, including a final
+input line that has no newline. Empty input produces no output. Both language
+options are required; positional text cannot be combined with ``--stream``.
+The default mode still reads all standard input and translates it as one request.
+
+Streaming does not save a checkpoint or resume a previous run automatically.
+
 
 Update
 ------

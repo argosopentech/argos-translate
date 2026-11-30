@@ -1,4 +1,5 @@
 Unreleased:
+- Add `argos-translate --stream` to translate and flush standard input one line at a time.
 - Support `ARGOS_CHUNK_TYPE=NONE` without loading a sentence splitter; preserve paragraph boundaries.
 - Accept package-index base URLs with or without a trailing slash.
 - Repair generated documentation and describe offline sentence-splitter preparation.

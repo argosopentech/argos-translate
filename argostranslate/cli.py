@@ -24,9 +24,16 @@ def main():
     parser.add_argument(
         "--to-lang", "-t", help="The code for the language to translate to (ISO 639-1)"
     )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Translate standard input one line at a time and flush each result.",
+    )
     args = parser.parse_args()
 
     from_and_to_lang_provided = args.from_lang is not None and args.to_lang is not None
+    if args.stream and (args.text is not None or not from_and_to_lang_provided):
+        parser.error("--stream requires --from-lang and --to-lang, without TEXT")
 
     # Get text to translate
     if args.text:
@@ -34,7 +41,7 @@ def main():
         text_to_translate = args.text
     elif from_and_to_lang_provided:
         # echo "Text to translate" | argos-translate-cli --from-lang en --to-lang es
-        text_to_translate = "".join(sys.stdin)
+        text_to_translate = "" if args.stream else "".join(sys.stdin)
     else:
         # argos-translate
         parser.print_help()
@@ -60,4 +67,8 @@ def main():
         translation = translate.IdentityTranslation("")
 
     # Print translation
-    print(translation.translate(text_to_translate))
+    if args.stream:
+        for line in sys.stdin:
+            print(translation.translate(line.removesuffix("\n")), flush=True)
+    else:
+        print(translation.translate(text_to_translate))
