@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
-from threading import Barrier, Event
+from threading import Barrier, Event, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -217,3 +217,147 @@ def test_concurrent_graph_lookups_share_one_build(monkeypatch):
         assert reader.call_count == 1
     finally:
         translate.get_installed_languages.cache_clear()
+
+
+@pytest.fixture
+def install_case(tmp_path, monkeypatch):
+    import io
+    import json
+    import zipfile
+
+    downloads = tmp_path / "downloads"
+    installed = tmp_path / "installed"
+    downloads.mkdir()
+    installed.mkdir()
+    monkeypatch.setattr(settings, "downloads_dir", downloads)
+    monkeypatch.setattr(settings, "package_data_dir", installed)
+    monkeypatch.setattr(settings, "package_dirs", [installed])
+    metadata = {
+        "package_version": "1.0",
+        "argos_version": "1.9",
+        "from_code": "en",
+        "to_code": "es",
+        "links": ["https://example.invalid/model"],
+    }
+
+    def model_data(model_metadata):
+        data = io.BytesIO()
+        root = f"{model_metadata['from_code']}_{model_metadata['to_code']}"
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr(f"{root}/metadata.json", json.dumps(model_metadata))
+            archive.writestr(f"{root}/model/weights.bin", b"model contents")
+        return data.getvalue()
+
+    fetch = Mock(return_value=model_data(metadata))
+    monkeypatch.setattr(package.networking, "get_from", fetch)
+    return metadata, downloads, installed, fetch, model_data
+
+
+def test_concurrent_installers_keep_download_until_consumed(install_case, monkeypatch):
+    metadata, downloads, installed, _, _ = install_case
+    package.AvailablePackage(metadata).download()
+    first_started, second_started, first_finished = Event(), Event(), Event()
+    second_downloaded = Event()
+    original_download = package.AvailablePackage.download
+    original_install = package.install_from_path
+    first_thread = None
+
+    def observe_download(self):
+        path = original_download(self)
+        if current_thread() is not first_thread:
+            second_downloaded.set()
+        return path
+
+    def schedule_install(path):
+        if current_thread() is first_thread:
+            first_started.set()
+            assert second_started.wait(5)
+            # Reproduce a second caller waiting to open the shared archive.
+            # A serialized installer instead waits before downloading it.
+            second_downloaded.wait(0.2)
+        else:
+            assert first_finished.wait(5)
+        original_install(path)
+
+    def install_first():
+        nonlocal first_thread
+        first_thread = current_thread()
+        try:
+            package.AvailablePackage(metadata).install()
+        finally:
+            first_finished.set()
+
+    def install_second():
+        second_started.set()
+        package.AvailablePackage(dict(metadata)).install()
+
+    monkeypatch.setattr(package.AvailablePackage, "download", observe_download)
+    monkeypatch.setattr(package, "install_from_path", schedule_install)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(install_first)
+        assert first_started.wait(5)
+        second = pool.submit(install_second)
+        first.result(timeout=5)
+        second.result(timeout=5)
+    assert (installed / "en_es/model/weights.bin").read_bytes() == b"model contents"
+    assert len(package.get_installed_packages()) == 1
+    assert list(downloads.iterdir()) == []
+
+
+@pytest.mark.parametrize("change", [{"to_code": "fr"}, {"package_version": "2.0"}])
+def test_other_model_downloads_remain_concurrent(install_case, monkeypatch, change):
+    metadata, _, _, fetch, model_data = install_case
+    first_started, release = Event(), Event()
+    data = fetch.return_value
+    first_thread = None
+
+    def fetch_model(urls):
+        if current_thread() is first_thread:
+            first_started.set()
+            assert release.wait(5)
+            return data
+        return model_data({**metadata, **change})
+
+    def install_first():
+        nonlocal first_thread
+        first_thread = current_thread()
+        package.AvailablePackage(metadata).install()
+
+    monkeypatch.setattr(package.networking, "get_from", fetch_model)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(install_first)
+        try:
+            assert first_started.wait(5)
+            second = pool.submit(
+                package.AvailablePackage({**metadata, **change}).install
+            )
+            second.result(timeout=5)
+            # Slow downloads must also leave the language-graph lock available.
+            assert pool.submit(package.get_installed_packages).result(timeout=5)
+        finally:
+            release.set()
+        first.result(timeout=5)
+
+
+@pytest.mark.parametrize("failure", ["download", "install"])
+def test_install_failure_releases_model_for_retry(install_case, monkeypatch, failure):
+    metadata, downloads, installed, fetch, _ = install_case
+    with monkeypatch.context() as patch:
+        if failure == "download":
+            fetch.side_effect = RuntimeError("download interrupted")
+        else:
+            patch.setattr(
+                package,
+                "install_from_path",
+                Mock(side_effect=RuntimeError("installation interrupted")),
+            )
+        with pytest.raises(RuntimeError, match="interrupted"):
+            package.AvailablePackage(metadata).install()
+    assert len(list(downloads.iterdir())) == (1 if failure == "install" else 0)
+    fetch.side_effect = None
+    # Use another thread and another package object to catch a leaked lock.
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(package.AvailablePackage(metadata).install).result(timeout=5)
+    assert (installed / "en_es/model/weights.bin").read_bytes() == b"model contents"
+    assert list(downloads.iterdir()) == []
+    assert fetch.call_count == (1 if failure == "install" else 2)

@@ -8,7 +8,8 @@ import urllib.request
 import zipfile
 from http.client import HTTPException
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
+from weakref import WeakValueDictionary
 
 import packaging.version
 
@@ -38,6 +39,20 @@ for available_package in available_packages:
 # Protect package changes and language graph publication. Reentrant because
 # graph construction reads packages, and package changes clear the graph cache.
 package_lock = RLock()
+
+# A model's download must remain available until its installer has finished.
+# Keep this separate from package_lock so downloads do not block translations.
+_install_locks: WeakValueDictionary[Path, RLock] = WeakValueDictionary()
+_install_locks_lock = Lock()
+
+
+def _get_install_lock(path: Path) -> RLock:
+    with _install_locks_lock:
+        lock = _install_locks.get(path)
+        if lock is None:
+            lock = RLock()
+            _install_locks[path] = lock
+        return lock
 
 
 class IPackage:
@@ -287,8 +302,7 @@ class AvailablePackage(IPackage):
         """Creates a new AvailablePackage from a metadata object"""
         self.load_metadata_from_json(metadata)
 
-    def download(self) -> Path:
-        """Downloads the AvailablePackage and returns its path"""
+    def _download_path(self) -> Path:
         # A retained download must not stand in for a newer model or a different
         # package with the same language pair. Hash metadata rather than putting
         # arbitrary version strings or URLs into the filesystem path.
@@ -297,6 +311,10 @@ class AvailablePackage(IPackage):
         ).encode("utf-8")
         digest = hashlib.sha256(cache_key).hexdigest()
         filename = f"{argospm_package_name(self)}-{digest}.argosmodel"
+        return settings.downloads_dir / filename
+
+    def download(self) -> Path:
+        """Downloads the AvailablePackage and returns its path"""
         """
         # Install sbd package if needed
         if self.type == "translate" and not settings.stanza_available:
@@ -312,7 +330,7 @@ class AvailablePackage(IPackage):
                     download_path = sbd_package.download()
                     install_from_path(download_path)
         """
-        filepath = settings.downloads_dir / filename
+        filepath = self._download_path()
         if not filepath.exists():
             data = networking.get_from(self.links)
             if data is None:
@@ -322,9 +340,10 @@ class AvailablePackage(IPackage):
         return filepath
 
     def install(self):
-        download_path = self.download()
-        install_from_path(download_path)
-        download_path.unlink()
+        with _get_install_lock(self._download_path()):
+            download_path = self.download()
+            install_from_path(download_path)
+            download_path.unlink()
 
     def get_description(self):
         return "{} → {}".format(self.from_name, self.to_name)
