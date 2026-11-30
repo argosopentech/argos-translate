@@ -269,7 +269,7 @@ def encode(
     if orig in cache:
         return cache[orig]
 
-    if re.match("^({})$".format("|".join(glossaries)), orig):
+    if not orig or any(re.fullmatch(glossary, orig) for glossary in glossaries or []):
         cache[orig] = (orig,)
         return (orig,)
 
@@ -403,14 +403,18 @@ def isolate_glossary(word, glossary):
     For example, if 'USA' is the glossary and '1934USABUSA' the word, the return value is:
         ['1934', 'USA', 'B', 'USA']
     """
-    # regex equivalent of (if word == glossary or glossary not in word)
-    if re.match("^" + glossary + "$", word) or not re.search(glossary, word):
-        return [word]
-    else:
-        segments = re.split(r"({})".format(glossary), word)
-        segments, ending = segments[:-1], segments[-1]
-        segments = list(filter(None, segments))  # Remove empty strings in regex group.
-        return segments + [ending.strip("\r\n ")] if ending != "" else segments
+    segments = []
+    end = 0
+    for match in re.finditer(glossary, word):
+        if match.start() == match.end():
+            continue
+        if match.start() > end:
+            segments.append(word[end : match.start()])
+        segments.append(match.group())
+        end = match.end()
+    if end < len(word):
+        segments.append(word[end:])
+    return segments or [word]
 
 
 if __name__ == "__main__":
