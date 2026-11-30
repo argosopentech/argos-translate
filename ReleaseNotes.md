@@ -1,4 +1,5 @@
 Unreleased:
+- Preserve the previous configuration if a settings update fails, and publish complete settings files atomically.
 - Support `ARGOS_CHUNK_TYPE=NONE` without loading a sentence splitter; preserve paragraph boundaries.
 - Accept package-index base URLs with or without a trailing slash.
 - Repair generated documentation and describe offline sentence-splitter preparation.
