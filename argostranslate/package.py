@@ -39,6 +39,9 @@ for available_package in available_packages:
 # graph construction reads packages, and package changes clear the graph cache.
 package_lock = RLock()
 
+# Refreshes share an index file but do not change installed models or their graph.
+package_index_lock = RLock()
+
 
 class IPackage:
     """A package, can be either installed locally or available from a remote package index.
@@ -374,7 +377,7 @@ def update_package_index():
 
     After four failed attempts, the last download error is propagated.
     """
-    with package_lock:
+    with package_index_lock:
         for attempt in range(4):
             try:
                 with urllib.request.urlopen(settings.remote_package_index) as response:
