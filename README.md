@@ -81,6 +81,17 @@ argos-translate --from-lang en --to-lang de "Hello World!"
 
 ```
 
+Use `--stream` to translate standard input one line at a time and write each
+result immediately, without waiting for the whole document:
+
+```sh
+argos-translate --from-lang en --to-lang de --stream < input.txt > translated.txt
+```
+
+Each input line is translated independently, including blank lines. Each result
+ends with a newline. Streaming requires both language options and no positional
+text; the default mode continues to translate all input as one request.
+
 Install all translation packages (requires substantial bandwidth and storage):
 ```
 argospm install translate

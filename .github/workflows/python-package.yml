@@ -41,6 +41,7 @@ jobs:
         # Explicit list prevents model demos/integration tests entering CI.
         run: >-
           python -m pytest --disable-socket -v
+          tests/test_cli.py
           tests/test_package.py
           tests/test_tokenizer.py
           tests/test_translate.py
