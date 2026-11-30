@@ -82,7 +82,11 @@ class SpacySentencizerSmall(ISentenceBoundaryDetectionModel):
             if _cached_spacy_path is None:
                 raise RuntimeError("SpaCy cache not initialized")
             self.nlp = spacy.load(_cached_spacy_path, exclude=["parser"])
-        self.nlp.add_pipe("sentencizer")
+        if "sentencizer" in self.nlp.component_names:
+            # Reuse serialized settings, including an initially disabled component.
+            self.nlp.enable_pipe("sentencizer")
+        else:
+            self.nlp.add_pipe("sentencizer")
 
     def split_sentences(self, text: str) -> List[str]:
         info(f"Splitting sentences using SBD Model: ({self.pkg.from_code}) {str(self)}")

@@ -407,3 +407,48 @@ def test_translation_lookup_handles_missing_languages_and_routes(monkeypatch):
             translate.translate("Hello", "en", target)
     with pytest.raises(AttributeError, match="Source language is not installed"):
         translate.get_translation_from_codes("fr", "en")
+
+
+@pytest.mark.parametrize("packaged", [False, True])
+@pytest.mark.parametrize("component_state", ["absent", "enabled", "disabled"])
+def test_spacy_saved_sentencizer_configuration(
+    packaged, component_state, tmp_path, monkeypatch
+):
+    import json
+
+    import spacy
+
+    from argostranslate import package, sbd, settings
+
+    package_path = tmp_path / "en_es"
+    package_path.mkdir()
+    (package_path / "metadata.json").write_text(
+        json.dumps({"from_code": "en", "to_code": "es"})
+    )
+    model_path = package_path / "spacy" if packaged else tmp_path / "cached_spacy"
+    nlp = spacy.blank("en")
+    if component_state != "absent":
+        nlp.add_pipe("sentencizer", config={"punct_chars": ["!"], "overwrite": True})
+        if component_state == "disabled":
+            nlp.disable_pipe("sentencizer")
+    nlp.to_disk(model_path)
+    monkeypatch.setattr(sbd, "_cached_spacy_path", model_path)
+    monkeypatch.setattr(settings, "chunk_type", settings.ChunkType.SPACY)
+
+    translation = translate.PackageTranslation(
+        translate.Language("en", "English"),
+        translate.Language("es", "Spanish"),
+        package.Package(package_path),
+    )
+
+    expected = ["Hello.", "How are you!", "I am fine."]
+    if component_state != "absent":
+        expected = ["Hello. How are you!", "I am fine."]
+        component = translation.sentencizer.nlp.get_pipe("sentencizer")
+        assert component.punct_chars == {"!"}
+        assert component.overwrite is True
+    assert (
+        translation.sentencizer.split_sentences("Hello. How are you! I am fine.")
+        == expected
+    )
+    assert translation.sentencizer.nlp.pipe_names == ["sentencizer"]
