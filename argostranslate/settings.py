@@ -1,5 +1,7 @@
 import json
 import os
+import stat
+import tempfile
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict
@@ -118,8 +120,24 @@ def set_setting(key: str, value):
     """
     settings = load_settings_dict()
     settings[key] = value
-    with open(settings_file, "w") as settings_file_data:
-        json.dump(settings, settings_file_data, indent=4)
+    destination = settings_file.resolve()
+    try:
+        mode = stat.S_IMODE(destination.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=destination.parent, prefix=".settings-", delete=False
+        ) as settings_file_data:
+            temporary_path = Path(settings_file_data.name)
+            json.dump(settings, settings_file_data, indent=4)
+        if mode is not None:
+            os.chmod(temporary_path, mode)
+        os.replace(temporary_path, destination)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 TRUE_VALUES = ["1", "TRUE", "True", "true", 1, True]
