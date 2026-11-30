@@ -175,7 +175,9 @@ class StanzaSentencizer(ISentenceBoundaryDetectionModel):
                     self.stanza_pipeline = stanza.Pipeline(
                         lang=self.stanza_lang_code,
                         dir=str(self.pkg.package_path / "stanza"),
-                        processors="tokenize",
+                        # Sentence text does not require multi-word-token expansion.
+                        processors={"tokenize": "default", "mwt": []},
+                        package=None,
                         use_gpu=settings.device == "cuda",
                         logging_level="WARNING",
                     )

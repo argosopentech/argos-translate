@@ -217,3 +217,42 @@ def test_concurrent_graph_lookups_share_one_build(monkeypatch):
         assert reader.call_count == 1
     finally:
         translate.get_installed_languages.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "from_code, expected_lang",
+    [("en", "en"), ("fr", "fr"), ("pb", "pt"), ("zt", "zh-hant")],
+)
+@pytest.mark.parametrize("has_mwt", [False, True])
+def test_stanza_sentence_pipeline_loads_only_tokenization(
+    from_code, expected_lang, has_mwt, tmp_path, monkeypatch
+):
+    resources = pytest.importorskip("stanza.resources.common")
+    defaults = {"tokenize": "example"}
+    language = {"packages": {"default": defaults}, "tokenize": {"example": {}}}
+    if has_mwt:
+        defaults["mwt"] = "example"
+        language["mwt"] = {"example": {}}
+    plan = []
+
+    def construct(**kwargs):
+        lang, directory, pkg, processors = resources.process_pipeline_parameters(
+            kwargs["lang"],
+            kwargs["dir"],
+            kwargs.get("package", "default"),
+            kwargs["processors"],
+        )
+        assert lang == expected_lang
+        assert directory == str(tmp_path / "stanza")
+        plan.extend(
+            resources.maintain_processor_list({lang: language}, lang, pkg, processors)
+        )
+        return object()
+
+    monkeypatch.setattr(sbd, "stanza", SimpleNamespace(Pipeline=construct))
+    splitter = sbd.StanzaSentencizer(
+        SimpleNamespace(package_path=tmp_path, from_code=from_code)
+    )
+    assert splitter.lazy_pipeline() is splitter.lazy_pipeline()
+    assert [name for name, _ in plan] == ["tokenize"]
+    assert plan[0][1][0].package == "example"
