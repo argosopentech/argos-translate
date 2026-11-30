@@ -377,7 +377,10 @@ def update_package_index():
     with package_lock:
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(settings.remote_package_index) as response:
+                with urllib.request.urlopen(
+                    settings.remote_package_index,
+                    timeout=networking.get_download_timeout(),
+                ) as response:
                     data = response.read()
                 break
             except (OSError, HTTPException) as err:

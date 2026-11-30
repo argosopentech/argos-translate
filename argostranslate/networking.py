@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import socket
 import urllib.request
 from os import makedirs
 from pathlib import Path
@@ -32,6 +33,14 @@ def get_protocol(url: str) -> str | None:
 supported_protocols = {"http", "https"}
 
 
+def get_download_timeout() -> float:
+    """Bound socket inactivity while respecting a tighter process-wide timeout."""
+    global_timeout = socket.getdefaulttimeout()
+    if global_timeout is None:
+        return settings.download_timeout
+    return min(settings.download_timeout, global_timeout)
+
+
 def get(url: str, retry_count: int = 3) -> bytes | None:
     """Downloads data from an url and returns it
 
@@ -53,8 +62,10 @@ def get(url: str, retry_count: int = 3) -> bytes | None:
                 url,
                 headers={"User-Agent": USER_AGENT},
             )
-            response = urllib.request.urlopen(req)
-            data = response.read()
+            with urllib.request.urlopen(
+                req, timeout=get_download_timeout()
+            ) as response:
+                data = response.read()
             info(f"Got {url}")
             return data
         except Exception as err:
