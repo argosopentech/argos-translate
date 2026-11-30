@@ -21,6 +21,23 @@ starting Python; restart the process after changing settings. The default file i
   export ARGOS_DEBUG=1
   export ARGOS_PACKAGE_INDEX="https://raw.githubusercontent.com/argosopentech/argospm-index/main/"
 
+Download timeout
+----------------
+
+Model and package-index downloads allow up to 60 seconds for a blocking socket
+operation. A stalled connection or response can then use the existing retries
+and model mirrors. Set ``ARGOS_DOWNLOAD_TIMEOUT`` to a positive finite number of
+seconds in the environment or ``settings.json`` to change this limit:
+
+.. code-block:: sh
+
+  export ARGOS_DOWNLOAD_TIMEOUT="120"
+
+This is a socket inactivity limit, not a deadline for the entire download.
+A large model can take longer while its response keeps making progress.
+A tighter process-wide ``socket.setdefaulttimeout()`` is preserved. DNS resolution
+is handled separately by the operating system and is not bounded by this setting.
+
 Set package index
 -----------------
 

@@ -1,4 +1,5 @@
 import json
+import math
 import os
 from enum import Enum
 from pathlib import Path
@@ -133,6 +134,12 @@ package_index = get_setting(
     "ARGOS_PACKAGE_INDEX",
     default="https://raw.githubusercontent.com/argosopentech/argospm-index/main/",
 )
+
+download_timeout = float(get_setting("ARGOS_DOWNLOAD_TIMEOUT", "60"))
+if not math.isfinite(download_timeout) or download_timeout <= 0:
+    raise ValueError(
+        "ARGOS_DOWNLOAD_TIMEOUT must be a finite positive number of seconds"
+    )
 
 package_data_dir = Path(
     get_setting("ARGOS_PACKAGES_DIR", default=data_dir / "packages")

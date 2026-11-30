@@ -333,3 +333,141 @@ def test_download_ignores_unversioned_legacy_cache(tmp_path, monkeypatch):
     assert path.read_bytes() == b"current model"
     assert legacy.read_bytes() == b"unknown old model"
     download.assert_called_once()
+
+
+@pytest.mark.parametrize("global_timeout", [None, 0.05, 1.0])
+def test_model_download_inactivity_timeout(global_timeout, monkeypatch):
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    from argostranslate import networking, settings
+
+    monkeypatch.setattr(settings, "download_timeout", 0.25, raising=False)
+    monkeypatch.setattr("socket.getdefaulttimeout", lambda: global_timeout)
+    response = BytesIO(b"complete model")
+    download = Mock(return_value=response)
+    monkeypatch.setattr(networking.urllib.request, "urlopen", download)
+
+    assert (
+        networking.get("https://example.com/model", retry_count=0) == b"complete model"
+    )
+    expected = 0.25 if global_timeout is None else min(global_timeout, 0.25)
+    assert download.call_args.kwargs.get("timeout") == expected
+    assert response.closed
+
+
+def test_model_read_timeout_exhausts_retries_then_tries_next_mirror(monkeypatch):
+    from io import BytesIO
+    from unittest.mock import MagicMock, Mock
+
+    from argostranslate import networking, settings
+
+    monkeypatch.setattr(settings, "download_timeout", 0.25, raising=False)
+    monkeypatch.setattr("socket.getdefaulttimeout", lambda: None)
+    monkeypatch.setattr(networking.random, "sample", lambda urls, count: list(urls))
+    failed_responses = [MagicMock() for _ in range(4)]
+    for response in failed_responses:
+        response.__enter__.return_value = response
+        response.read.side_effect = TimeoutError("model response stopped")
+    complete = BytesIO(b"complete model")
+    download = Mock(side_effect=[*failed_responses, complete])
+    monkeypatch.setattr(networking.urllib.request, "urlopen", download)
+
+    urls = ["https://example.com/stalled", "https://example.com/working"]
+    assert networking.get_from(urls) == b"complete model"
+    assert [call.args[0].full_url for call in download.call_args_list] == [
+        urls[0]
+    ] * 4 + [urls[1]]
+    assert [call.kwargs.get("timeout") for call in download.call_args_list] == [
+        0.25
+    ] * 5
+    for response in failed_responses:
+        response.__exit__.assert_called_once()
+    assert complete.closed
+
+
+@pytest.mark.parametrize("global_timeout", [None, 0.05, 1.0])
+def test_index_download_inactivity_timeout(global_timeout, tmp_path, monkeypatch):
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    from argostranslate import settings
+
+    monkeypatch.setattr(settings, "download_timeout", 0.25, raising=False)
+    monkeypatch.setattr("socket.getdefaulttimeout", lambda: global_timeout)
+    monkeypatch.setattr(settings, "local_package_index", tmp_path / "index.json")
+    response = BytesIO(b"[]")
+    download = Mock(return_value=response)
+    monkeypatch.setattr(package.urllib.request, "urlopen", download)
+
+    package.update_package_index()
+
+    expected = 0.25 if global_timeout is None else min(global_timeout, 0.25)
+    assert download.call_args.kwargs.get("timeout") == expected
+    assert settings.local_package_index.read_bytes() == b"[]"
+    assert response.closed
+
+
+def test_index_read_timeout_recovers_on_retry(tmp_path, monkeypatch):
+    from io import BytesIO
+    from unittest.mock import MagicMock, Mock
+
+    from argostranslate import settings
+
+    monkeypatch.setattr(settings, "download_timeout", 0.25, raising=False)
+    monkeypatch.setattr("socket.getdefaulttimeout", lambda: None)
+    monkeypatch.setattr(settings, "local_package_index", tmp_path / "index.json")
+    failed_response = MagicMock()
+    failed_response.__enter__.return_value = failed_response
+    failed_response.read.side_effect = TimeoutError("index response stopped")
+    download = Mock(side_effect=[failed_response, BytesIO(b"[]")])
+    monkeypatch.setattr(package.urllib.request, "urlopen", download)
+
+    assert package.get_available_packages() == []
+    assert [call.kwargs.get("timeout") for call in download.call_args_list] == [
+        0.25,
+        0.25,
+    ]
+    failed_response.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "configured,environment,expected",
+    [(None, None, 60.0), (7.5, None, 7.5), (7.5, "2.5", 2.5), (None, "3.5", 3.5)],
+)
+def test_download_timeout_setting_precedence(
+    configured, environment, expected, tmp_path, monkeypatch
+):
+    import json
+    import runpy
+
+    from argostranslate import settings
+
+    for directory in ("DATA", "CONFIG", "CACHE"):
+        monkeypatch.setenv(f"XDG_{directory}_HOME", str(tmp_path / directory))
+    monkeypatch.delenv("ARGOS_DOWNLOAD_TIMEOUT", raising=False)
+    config_dir = tmp_path / "CONFIG" / "argos-translate"
+    config_dir.mkdir(parents=True)
+    (config_dir / "settings.json").write_text(
+        json.dumps({"ARGOS_DOWNLOAD_TIMEOUT": configured})
+    )
+    if environment is not None:
+        monkeypatch.setenv("ARGOS_DOWNLOAD_TIMEOUT", environment)
+
+    loaded = runpy.run_path(settings.__file__)
+
+    assert loaded["download_timeout"] == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "not-a-number"])
+def test_download_timeout_setting_rejects_invalid_values(value, tmp_path, monkeypatch):
+    import runpy
+
+    from argostranslate import settings
+
+    for directory in ("DATA", "CONFIG", "CACHE"):
+        monkeypatch.setenv(f"XDG_{directory}_HOME", str(tmp_path / directory))
+    monkeypatch.setenv("ARGOS_DOWNLOAD_TIMEOUT", value)
+
+    with pytest.raises(ValueError):
+        runpy.run_path(settings.__file__)
