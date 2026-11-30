@@ -217,3 +217,107 @@ def test_concurrent_graph_lookups_share_one_build(monkeypatch):
         assert reader.call_count == 1
     finally:
         translate.get_installed_languages.cache_clear()
+
+
+@pytest.mark.parametrize("warm_graph", [False, True])
+def test_index_refresh_does_not_block_local_translations(
+    warm_graph, tmp_path, monkeypatch
+):
+    import json
+
+    root = tmp_path / "packages"
+    model = root / "en_es"
+    model.mkdir(parents=True)
+    (model / "metadata.json").write_text(
+        json.dumps({"from_code": "en", "to_code": "es"})
+    )
+    monkeypatch.setattr(settings, "package_dirs", [root])
+    monkeypatch.setattr(settings, "chunk_type", settings.ChunkType.NONE)
+    monkeypatch.setattr(settings, "model_provider", settings.ModelProvider.OPENNMT)
+    monkeypatch.setattr(settings, "local_package_index", tmp_path / "index.json")
+    started, release = Event(), Event()
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            started.set()
+            assert release.wait(5)
+            return b"[]"
+
+    monkeypatch.setattr(package.urllib.request, "urlopen", lambda *args: Response())
+    translate.get_installed_languages.cache_clear()
+    try:
+        if warm_graph:
+            translate.get_installed_languages()
+        with ThreadPoolExecutor(2) as pool:
+            refresh = pool.submit(package.update_package_index)
+            try:
+                assert started.wait(5)
+                # Identity translation needs no model, but uses the public graph
+                # lookup just like installed-model translations.
+                translating = pool.submit(translate.translate, "Hello", "en", "en")
+                assert translating.result(timeout=2) == "Hello"
+                assert not refresh.done()
+            finally:
+                release.set()
+            refresh.result(timeout=5)
+    finally:
+        translate.get_installed_languages.cache_clear()
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_index_refreshes_remain_serialized_after_success_or_failure(
+    first_fails, tmp_path, monkeypatch
+):
+    started, release = Event(), Event()
+    reads = []
+    monkeypatch.setattr(settings, "local_package_index", tmp_path / "index.json")
+    lock_name = (
+        "package_index_lock"
+        if hasattr(package, "package_index_lock")
+        else "package_lock"
+    )
+    lock = ObservedLock(getattr(package, lock_name))
+    monkeypatch.setattr(package, lock_name, lock)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            reads.append(True)
+            if len(reads) == 1:
+                started.set()
+                assert release.wait(5)
+            if first_fails and len(reads) <= 4:
+                raise OSError("index unavailable")
+            return b'[{"code": "final"}]'
+
+    monkeypatch.setattr(package.urllib.request, "urlopen", lambda *args: Response())
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(package.update_package_index)
+        try:
+            assert started.wait(5)
+            lock.attempts.get(timeout=5)
+            second = pool.submit(package.update_package_index)
+            lock.attempts.get(timeout=5)
+            assert reads == [True]
+            assert not second.done()
+        finally:
+            release.set()
+        if first_fails:
+            with pytest.raises(OSError, match="index unavailable"):
+                first.result(timeout=5)
+        else:
+            first.result(timeout=5)
+        second.result(timeout=5)
+    assert len(reads) == (5 if first_fails else 2)
+    assert settings.local_package_index.read_bytes() == b'[{"code": "final"}]'
