@@ -178,9 +178,14 @@ class PackageTranslation(ITranslation):
             settings.ChunkType.ARGOSTRANSLATE,
             settings.ChunkType.DEFAULT,
         ]:
-            if "stanza" in str(pkg.packaged_sbd_path) and not stanza_not_installed:
+            packaged_sbd_name = (
+                pkg.packaged_sbd_path.name
+                if pkg.packaged_sbd_path is not None
+                else None
+            )
+            if packaged_sbd_name == "stanza" and not stanza_not_installed:
                 Sentencizer = StanzaSentencizer
-            elif "minisbd" in str(pkg.packaged_sbd_path):
+            elif packaged_sbd_name == "minisbd":
                 Sentencizer = MiniSBDSentencizer
             else:
                 Sentencizer = MiniSBDSentencizer  # Default to MiniSBD if no stanza model is available

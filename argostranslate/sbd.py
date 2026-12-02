@@ -75,7 +75,7 @@ class SpacySentencizerSmall(ISentenceBoundaryDetectionModel):
                 "SpaCy is not installed. Install spacy or change ChunkType settings"
             )
 
-        if pkg.packaged_sbd_path is not None and "spacy" in str(pkg.packaged_sbd_path):
+        if pkg.packaged_sbd_path is not None and pkg.packaged_sbd_path.name == "spacy":
             self.nlp = spacy.load(pkg.packaged_sbd_path, exclude=["parser"])
         # Case sbd is not packaged, use cached Spacy multilingual (xx_ud_sent_sm)
         else:
