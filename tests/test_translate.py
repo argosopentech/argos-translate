@@ -99,6 +99,76 @@ class TestLanguage:
         assert es.get_translation(en) == en
 
 
+def _package_with_sentence_models(package_dir, model_names):
+    import json
+    from argostranslate.package import Package
+
+    package_dir.mkdir(parents=True)
+    (package_dir / "metadata.json").write_text(json.dumps({
+        "from_code": "en", "from_name": "English",
+        "to_code": "fr", "to_name": "French",
+    }))
+    for name in model_names:
+        (package_dir / name).mkdir()
+    return Package(package_dir)
+
+
+@pytest.mark.parametrize("chunk_type", ["DEFAULT", "ARGOSTRANSLATE"])
+@pytest.mark.parametrize("model_names,parent_name,stanza_present,expected", [
+    (["minisbd"], "stanza-library", True, "MiniSBDSentencizer"),
+    (["minisbd", "stanza"], "stanza-library", True, "MiniSBDSentencizer"),
+    (["stanza"], "minisbd-library", True, "StanzaSentencizer"),
+    (["stanza"], "minisbd-library", False, "MiniSBDSentencizer"),
+    (["spacy"], "stanza-library", True, "MiniSBDSentencizer"),
+    ([], "models", True, "MiniSBDSentencizer"),
+])
+def test_packaged_sentence_model_selection_ignores_parent_names(
+    tmp_path, monkeypatch, chunk_type, model_names, parent_name, stanza_present, expected
+):
+    from unittest.mock import Mock
+    from argostranslate import sbd, settings
+
+    pkg = _package_with_sentence_models(tmp_path / parent_name / "en_fr", model_names)
+    monkeypatch.setattr(settings, "chunk_type", getattr(settings.ChunkType, chunk_type))
+    monkeypatch.setattr(sbd, "stanza", object() if stanza_present else None)
+    constructors = {}
+    for name in ("MiniSBDSentencizer", "StanzaSentencizer", "SpacySentencizerSmall"):
+        constructors[name] = Mock()
+        monkeypatch.setattr(translate, name, constructors[name])
+
+    translation = translate.PackageTranslation(None, None, pkg)
+
+    assert translation.sentencizer is constructors[expected].return_value
+    constructors[expected].assert_called_once_with(pkg)
+    for name, constructor in constructors.items():
+        if name != expected:
+            constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("model_name", ["stanza", "minisbd", "spacy", None])
+@pytest.mark.parametrize("parent_name", ["spacy-library", "models"])
+def test_explicit_sentence_detector_uses_its_own_format(
+    tmp_path, monkeypatch, model_name, parent_name
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from argostranslate import sbd
+
+    pkg = _package_with_sentence_models(
+        tmp_path / parent_name / "en_fr", [model_name] if model_name else []
+    )
+    cached_path = tmp_path / "cached-spacy"
+    loader = Mock()
+    monkeypatch.setattr(sbd, "spacy", SimpleNamespace(load=loader))
+    monkeypatch.setattr(sbd, "_cached_spacy_path", cached_path)
+
+    detector = sbd.SpacySentencizerSmall(pkg)
+
+    expected_path = pkg.packaged_sbd_path if model_name == "spacy" else cached_path
+    loader.assert_called_once_with(expected_path, exclude=["parser"])
+    assert detector.nlp is loader.return_value
+
+
 @pytest.mark.parametrize("text", ["Hello. Another sentence!", "", "First. Second!\nThird?", "\n\n"])
 def test_none_chunk_type_translates_whole_paragraphs(text, monkeypatch):
     from types import SimpleNamespace
