@@ -407,3 +407,165 @@ def test_translation_lookup_handles_missing_languages_and_routes(monkeypatch):
             translate.translate("Hello", "en", target)
     with pytest.raises(AttributeError, match="Source language is not installed"):
         translate.get_translation_from_codes("fr", "en")
+
+
+@pytest.fixture
+def empty_input_package(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from argostranslate import package, settings
+
+    monkeypatch.setattr(settings, "chunk_type", settings.ChunkType.NONE)
+    monkeypatch.setattr(settings, "model_provider", settings.ModelProvider.OPENNMT)
+    pkg = SimpleNamespace(
+        from_code="en",
+        to_code="fr",
+        from_name="English",
+        to_name="French",
+        type="translate",
+        package_path=tmp_path,
+        target_prefix="",
+        tokenizer=SimpleNamespace(
+            encode=Mock(side_effect=lambda text: [text] if text else []),
+            decode=Mock(side_effect=lambda tokens: " ".join(tokens)),
+        ),
+    )
+    model = Mock()
+    model.translate_batch.side_effect = lambda batches, **kwargs: [
+        SimpleNamespace(
+            hypotheses=[
+                [token.upper() for token in tokens]
+                for _ in range(kwargs["num_hypotheses"])
+            ],
+            scores=[-1.0 if tokens else 0.0] * kwargs["num_hypotheses"],
+        )
+        for tokens in batches
+    ]
+    constructor = Mock(return_value=model)
+    monkeypatch.setattr(translate.ctranslate2, "Translator", constructor)
+    monkeypatch.setattr(package, "get_installed_packages", lambda: [pkg])
+    translate.get_installed_languages.cache_clear()
+    try:
+        yield pkg, model, constructor
+    finally:
+        translate.get_installed_languages.cache_clear()
+
+
+@pytest.mark.parametrize("text", ["", "\n\n\n"])
+@pytest.mark.parametrize("count", [1, 4])
+def test_empty_public_translation_does_not_load_native_model(
+    empty_input_package, text, count
+):
+    pkg, model, constructor = empty_input_package
+    assert translate.translate(text, "en", "fr") == text
+    translation = translate.get_translation_from_codes("en", "fr")
+    result = translation.hypotheses(text, count)
+    assert [(h.value, h.score) for h in result] == [(text, 0)] * count
+    assert len({id(h) for h in result}) == count
+    constructor.assert_not_called()
+    model.translate_batch.assert_not_called()
+    assert translation.underlying.translator is None
+
+
+def test_empty_then_mixed_input_loads_once_and_preserves_paragraphs(
+    empty_input_package,
+):
+    pkg, model, constructor = empty_input_package
+    assert translate.translate("\n\n", "en", "fr") == "\n\n"
+    constructor.assert_not_called()
+    text = "\nhello\n\nworld\n"
+    translation = translate.get_translation_from_codes("en", "fr")
+    result = translation.hypotheses(text, 4)
+    assert [(h.value, h.score) for h in result] == [(text.upper(), -2.0)] * 4
+    assert translate.translate("more", "en", "fr") == "MORE"
+    constructor.assert_called_once()
+
+
+def test_empty_custom_tokens_are_processed_once(empty_input_package):
+    from unittest.mock import Mock
+
+    pkg, model, constructor = empty_input_package
+    translation = translate.get_translation_from_codes("en", "fr").underlying
+    translation.sentencizer.split_sentences = Mock(
+        side_effect=[[""], AssertionError("SBD repeated")]
+    )
+    pkg.tokenizer.encode.side_effect = [
+        ["custom"],
+        AssertionError("tokenizer repeated"),
+    ]
+    result = translation.hypotheses("", 1)
+    assert [(h.value, h.score) for h in result] == [("CUSTOM", -1.0)]
+    translation.sentencizer.split_sentences.assert_called_once_with("")
+    pkg.tokenizer.encode.assert_called_once_with("")
+    constructor.assert_called_once()
+    assert model.translate_batch.call_args.args[0] == [["custom"]]
+
+
+@pytest.mark.parametrize("sentences", [[], [""], ["", ""]])
+def test_empty_input_keeps_decoder_and_zero_score(empty_input_package, sentences):
+    from unittest.mock import Mock
+
+    pkg, model, constructor = empty_input_package
+    translation = translate.get_translation_from_codes("en", "fr").underlying
+    translation.sentencizer.split_sentences = Mock(return_value=sentences)
+    pkg.tokenizer.decode.side_effect = lambda tokens: "  decoded"
+    result = translation.hypotheses("", 3)
+    assert [(h.value, h.score) for h in result] == [(" decoded", 0)] * 3
+    assert all(type(h.score) is (float if sentences else int) for h in result)
+    assert pkg.tokenizer.decode.call_count == 3
+    assert all(call.args == ([],) for call in pkg.tokenizer.decode.call_args_list)
+    constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("count", [0, -1])
+def test_nonpositive_empty_hypothesis_count_keeps_native_validation(
+    empty_input_package, count
+):
+    pkg, model, constructor = empty_input_package
+    constructor.side_effect = RuntimeError("native configuration error")
+    translation = translate.get_translation_from_codes("en", "fr")
+    with pytest.raises(RuntimeError, match="native configuration error"):
+        translation.hypotheses("", count)
+    constructor.assert_called_once()
+
+
+def test_empty_input_defers_native_error_until_content(empty_input_package):
+    pkg, model, constructor = empty_input_package
+    constructor.side_effect = RuntimeError("native configuration error")
+    assert translate.translate("", "en", "fr") == ""
+    constructor.assert_not_called()
+    with pytest.raises(RuntimeError, match="native configuration error"):
+        translate.translate("content", "en", "fr")
+    constructor.assert_called_once()
+
+
+@pytest.mark.parametrize("text, prefix", [("", "__fr__"), ("  \t  ", "")])
+def test_prefix_and_whitespace_keep_native_path(empty_input_package, text, prefix):
+    pkg, model, constructor = empty_input_package
+    pkg.target_prefix = prefix
+    constructor.side_effect = RuntimeError("native configuration error")
+    with pytest.raises(RuntimeError, match="native configuration error"):
+        translate.translate(text, "en", "fr")
+    constructor.assert_called_once()
+
+
+def test_empty_input_keeps_tokenizer_errors(empty_input_package):
+    pkg, model, constructor = empty_input_package
+    pkg.tokenizer.encode.side_effect = ValueError("invalid tokenizer")
+    with pytest.raises(ValueError, match="invalid tokenizer"):
+        translate.translate("", "en", "fr")
+
+
+@pytest.mark.parametrize(
+    "source,target,match",
+    [
+        ("missing", "fr", "Source language is not installed"),
+        ("en", "missing", "No translation route"),
+    ],
+)
+def test_empty_input_keeps_missing_language_errors(
+    empty_input_package, source, target, match
+):
+    with pytest.raises(AttributeError, match=match):
+        translate.translate("", source, target)

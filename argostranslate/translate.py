@@ -200,6 +200,24 @@ class PackageTranslation(ITranslation):
             raise NotImplementedError()
 
     def hypotheses(self, input_text: str, num_hypotheses: int = 4) -> list[Hypothesis]:
+        tokenized = None
+        if (
+            self.translator is None
+            and input_text == ""
+            and num_hypotheses > 0
+            and self.pkg.target_prefix == ""
+        ):
+            # Empty source tokens without a target prefix have zero-score empty
+            # hypotheses. Keep preprocessing and decoding, but defer loading the
+            # native model until content actually needs inference.
+            sentences = self.sentencizer.split_sentences(input_text)
+            tokenized = [self.pkg.tokenizer.encode(sentence) for sentence in sentences]
+            if not any(tokenized):
+                score = 0.0 if tokenized else 0
+                return [
+                    Hypothesis(self.pkg.tokenizer.decode([]).removeprefix(" "), score)
+                    for _ in range(num_hypotheses)
+                ]
         if self.translator is None:
             with self._init_lock:
                 if self.translator is None:
@@ -213,6 +231,17 @@ class PackageTranslation(ITranslation):
                     if settings.compute_type != "auto":
                         params["compute_type"] = settings.compute_type
                     self.translator = ctranslate2.Translator(**params)
+        if tokenized is not None:
+            # A custom tokenizer can produce tokens even for an empty input.
+            # Reuse them so stateful preprocessors run only once per request.
+            return apply_packaged_translation(
+                self.pkg,
+                input_text,
+                self.translator,
+                self.sentencizer,
+                num_hypotheses,
+                tokenized,
+            )
         paragraphs = ITranslation.split_into_paragraphs(input_text)
         info("paragraphs:", paragraphs)
         translated_paragraphs = []
@@ -458,6 +487,7 @@ def apply_packaged_translation(
     translator: Translator,
     sentencizer: sbd.ISentenceBoundaryDetectionModel,
     num_hypotheses: int = 4,
+    tokenized: list[list[str]] | None = None,
 ) -> list[Hypothesis]:
     """Applies the translation in pkg to translate input_text.
 
@@ -467,6 +497,7 @@ def apply_packaged_translation(
         translator: The CTranslate2 Translator
         sentencizer: The Sentence Boundary Detection package
         num_hypotheses: The number of hypotheses to generate
+        tokenized: Optional already-prepared source tokens to reuse.
 
     Returns:
         A list of Hypotheses objects for translated input_text.
@@ -475,8 +506,10 @@ def apply_packaged_translation(
     info("apply_packaged_translation", input_text)
 
     # Sentence boundary detection
-    sentences = sentencizer.split_sentences(input_text)
-    info("sentences", sentences)
+    if tokenized is None:
+        sentences = sentencizer.split_sentences(input_text)
+        info("sentences", sentences)
+        tokenized = [pkg.tokenizer.encode(sentence) for sentence in sentences]
     """
     # Argos Translate 1.9 Sentence Boundary Detection (legacy)
     if pkg.type == "sbd":
@@ -518,8 +551,6 @@ def apply_packaged_translation(
             start_index = sbd_index
     """
 
-    # Tokenization
-    tokenized = [pkg.tokenizer.encode(sentence) for sentence in sentences]
     info("tokenized", tokenized)
 
     # Translation
