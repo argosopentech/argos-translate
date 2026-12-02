@@ -19,6 +19,9 @@ from argostranslate.sbd import (
 )
 from argostranslate.utils import info
 
+# Match CTranslate2's default source limit, counting tokens before model-added BOS/EOS.
+_MAX_INPUT_TOKENS = 1024
+
 
 class Hypothesis:
     """Represents a translation hypothesis
@@ -470,6 +473,10 @@ def apply_packaged_translation(
 
     Returns:
         A list of Hypotheses objects for translated input_text.
+
+    Raises:
+        ValueError: If a segment after sentence boundary detection exceeds the
+            source token limit.
     """
 
     info("apply_packaged_translation", input_text)
@@ -521,6 +528,13 @@ def apply_packaged_translation(
     # Tokenization
     tokenized = [pkg.tokenizer.encode(sentence) for sentence in sentences]
     info("tokenized", tokenized)
+    for index, tokens in enumerate(tokenized, start=1):
+        if len(tokens) > _MAX_INPUT_TOKENS:
+            raise ValueError(
+                f"Sentence {index} has {len(tokens)} tokens, exceeding the "
+                f"{_MAX_INPUT_TOKENS}-token limit. Enable sentence boundary detection "
+                "or translate shorter input segments."
+            )
 
     # Translation
     target_prefix = None
@@ -538,6 +552,9 @@ def apply_packaged_translation(
         num_hypotheses=num_hypotheses,
         length_penalty=0.2,
         return_scores=True,
+        # The per-sentence check bounds input size. Disable native truncation so
+        # model-added BOS/EOS cannot displace real tokens at the boundary.
+        max_input_length=0,
     )
     info("translated_batches", translated_batches)
 
@@ -760,6 +777,9 @@ def translate(q: str, from_code: str, to_code: str) -> str:
     Raises:
         AttributeError: If the source language or translation route is missing.
             Check installed languages and routes before calling.
+        ValueError: If a packaged translation segment exceeds 1024 tokens after
+            sentence boundary detection. Enable sentence boundary detection or
+            translate shorter input segments.
     """
     translation = get_translation_from_codes(from_code, to_code)
     if translation is None:
