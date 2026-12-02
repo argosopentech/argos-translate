@@ -407,3 +407,90 @@ def test_translation_lookup_handles_missing_languages_and_routes(monkeypatch):
             translate.translate("Hello", "en", target)
     with pytest.raises(AttributeError, match="Source language is not installed"):
         translate.get_translation_from_codes("fr", "en")
+
+
+@pytest.mark.parametrize("sentence_tokens", [1025, 2048])
+@pytest.mark.parametrize("cached", [False, True])
+def test_overlong_sentence_is_rejected_before_model_inference(
+    sentence_tokens, cached, monkeypatch
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from argostranslate import settings
+
+    monkeypatch.setattr(settings, "chunk_type", settings.ChunkType.NONE)
+    pkg = SimpleNamespace(
+        tokenizer=SimpleNamespace(encode=str.split, decode=" ".join),
+        target_prefix="",
+    )
+    source = translate.Language("en", "English")
+    target = translate.Language("fr", "French")
+    translation = translate.PackageTranslation(source, target, pkg)
+    native = Mock()
+    native.translate_batch.return_value = [
+        SimpleNamespace(hypotheses=[["partial", "translation"]], scores=[-1.0])
+    ]
+    translation.translator = native
+    if cached:
+        translation = translate.CachedTranslation(translation)
+    source.translations_from = [translation]
+    monkeypatch.setattr(translate, "get_installed_languages", lambda: [source, target])
+
+    with pytest.raises(ValueError, match=rf"{sentence_tokens} tokens.*1024"):
+        translate.translate(" ".join(["word"] * sentence_tokens), "en", "fr")
+    native.translate_batch.assert_not_called()
+
+
+@pytest.mark.parametrize("sentence_tokens", [1, 1023, 1024])
+@pytest.mark.parametrize("num_hypotheses", [1, 3])
+def test_source_limit_is_per_sentence_and_keeps_boundary_tokens(
+    sentence_tokens, num_hypotheses
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    pkg = SimpleNamespace(
+        tokenizer=SimpleNamespace(encode=str.split, decode=" ".join),
+        target_prefix="",
+    )
+    # Even when the paragraph is longer than the limit, separately tokenized sentences fit.
+    sentences = [" ".join([word] * sentence_tokens) for word in ("first", "second")]
+    sentencizer = SimpleNamespace(split_sentences=lambda text: text.split("|"))
+    native = Mock()
+    native.translate_batch.side_effect = lambda batches, **kwargs: [
+        SimpleNamespace(
+            hypotheses=[tokens] * num_hypotheses, scores=[-1.0] * num_hypotheses
+        )
+        for tokens in batches
+    ]
+
+    hypotheses = translate.apply_packaged_translation(
+        pkg, "|".join(sentences), native, sentencizer, num_hypotheses
+    )
+
+    assert [h.value for h in hypotheses] == [" ".join(sentences)] * num_hypotheses
+    assert [h.score for h in hypotheses] == [-2.0] * num_hypotheses
+    assert native.translate_batch.call_args.args[0] == [
+        sentence.split() for sentence in sentences
+    ]
+    # CTranslate2's cap includes model-added BOS/EOS, which must not consume the last real input token.
+    assert native.translate_batch.call_args.kwargs["max_input_length"] == 0
+
+
+def test_overlong_later_sentence_rejects_the_entire_inference_batch():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    pkg = SimpleNamespace(
+        tokenizer=SimpleNamespace(encode=str.split, decode=" ".join),
+        target_prefix="",
+    )
+    native = Mock()
+    native.translate_batch.return_value = []
+    sentencizer = SimpleNamespace(split_sentences=lambda text: text.split("|"))
+
+    with pytest.raises(ValueError, match="Sentence 2.*1025 tokens.*1024"):
+        translate.apply_packaged_translation(
+            pkg, "short sentence|" + " ".join(["word"] * 1025), native, sentencizer, 1
+        )
+    native.translate_batch.assert_not_called()
