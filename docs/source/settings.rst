@@ -52,6 +52,11 @@ containing MiniSBD data take precedence over packaged Stanza data.
 Choose one of the following options; these are alternatives, not sequential steps.
 See :doc:`troubleshooting` for offline preparation.
 
+The base install does not require PyTorch. To use Stanza without CUDA,
+install the CPU build from the
+`PyTorch installation guide <https://pytorch.org/get-started/locally/>`_
+in the same environment before installing the Stanza extra.
+
 .. code-block:: sh
 
   pip install "argostranslate[stanza]" # Stanza/PyTorch is an optional dependency
