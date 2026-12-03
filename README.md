@@ -46,6 +46,12 @@ python -m pip install -e .
 
 On Windows PowerShell, use `env\Scripts\Activate.ps1` to activate the environment.
 
+The default source install runs on CPU and does not require CUDA or PyTorch.
+The optional Stanza sentence splitter (`.[stanza]`) adds PyTorch. To use Stanza
+without CUDA, install the CPU build of PyTorch in the same environment using
+the [PyTorch installation guide](https://pytorch.org/get-started/locally/),
+then run `python -m pip install -e ".[stanza]"`.
+
 ## Examples
 ### [Python](https://argos-translate.readthedocs.io/en/latest/source/examples.html)
 
