@@ -29,7 +29,7 @@ def main():
     from_and_to_lang_provided = args.from_lang is not None and args.to_lang is not None
 
     # Get text to translate
-    if args.text:
+    if args.text is not None:
         # argos-translate-cli --from-lang en --to-lang es "Text to translate"
         text_to_translate = args.text
     elif from_and_to_lang_provided:

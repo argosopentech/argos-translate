@@ -1,5 +1,28 @@
+import sys
+from io import StringIO
+
 import pytest
-from argostranslate import translate
+
+from argostranslate import cli, translate
+
+
+@pytest.mark.parametrize(
+    ("text_args", "expected"), [([""], "\n"), ([], "text from stdin\n")]
+)
+def test_cli_reads_stdin_only_when_text_is_omitted(
+    text_args, expected, monkeypatch, capsys
+):
+    lang = translate.Language("en", "English")
+    lang.translations_from.append(translate.IdentityTranslation(lang))
+    monkeypatch.setattr(translate, "load_installed_languages", lambda: [lang])
+    monkeypatch.setattr(
+        sys, "argv", ["argos-translate", "-f", "en", "-t", "en", *text_args]
+    )
+    monkeypatch.setattr(sys, "stdin", StringIO("text from stdin"))
+
+    cli.main()
+
+    assert capsys.readouterr().out == expected
 
 
 class TestHypothesis:
