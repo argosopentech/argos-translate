@@ -44,4 +44,5 @@ jobs:
           tests/test_package.py
           tests/test_tokenizer.py
           tests/test_translate.py
+          tests/test_cache_concurrency.py
           tests/test_tags.py
