@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -9,12 +10,12 @@ import urllib.request
 import zipfile
 from http.client import HTTPException
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 
 import packaging.version
 
 from argostranslate import networking, settings
-from argostranslate.tokenizer import BPETokenizer, SentencePieceTokenizer
+from argostranslate.tokenizer import BPETokenizer, SentencePieceTokenizer, Tokenizer
 from argostranslate.utils import error, info, warning
 
 """
@@ -36,8 +37,9 @@ for available_package in available_packages:
 """
 
 # Threading logic
-# Hold lock while installing or uninstalling packages
-package_lock = Lock()
+# Protect package changes and language graph publication. Reentrant because
+# graph construction reads packages, and package changes clear the graph cache.
+package_lock = RLock()
 
 
 class IPackage:
@@ -94,7 +96,6 @@ class IPackage:
     to_code: str
     to_codes: list
     to_name: str
-    links: list
     type: str
     languages: list
     dependencies: list
@@ -145,7 +146,7 @@ class IPackage:
         self.source_languages += copy.deepcopy(self.languages)
         self.target_languages += copy.deepcopy(self.languages)
 
-    def get_readme(self) -> str:
+    def get_readme(self) -> str | None:
         """Returns the text of the README.md in this package.
 
         Returns:
@@ -182,6 +183,9 @@ class IPackage:
 class Package(IPackage):
     """An installed package"""
 
+    packaged_sbd_path: Path | None
+    tokenizer: Tokenizer
+
     def __init__(self, package_path: Path):
         """Create a new Package from path.
 
@@ -206,7 +210,9 @@ class Package(IPackage):
         stanza_package = package_path / "stanza"
         spacy_package = package_path / "spacy"
 
-        if minisbd_package.exists(): # MiniSBD model within the package (prioritize over stanza if both are there)
+        if (
+            minisbd_package.exists()
+        ):  # MiniSBD model within the package (prioritize over stanza if both are there)
             self.packaged_sbd_path = minisbd_package
         elif stanza_package.exists():  # Stanza tokenizer within the package
             self.packaged_sbd_path = stanza_package
@@ -285,7 +291,14 @@ class AvailablePackage(IPackage):
 
     def download(self) -> Path:
         """Downloads the AvailablePackage and returns its path"""
-        filename = argospm_package_name(self) + ".argosmodel"
+        # A retained download must not stand in for a newer model or a different
+        # package with the same language pair. Hash metadata rather than putting
+        # arbitrary version strings or URLs into the filesystem path.
+        cache_key = json.dumps(
+            [self.code, self.package_version, self.argos_version, self.links]
+        ).encode("utf-8")
+        digest = hashlib.sha256(cache_key).hexdigest()
+        filename = f"{argospm_package_name(self)}-{digest}.argosmodel"
         """
         # Install sbd package if needed
         if self.type == "translate" and not settings.stanza_available:
@@ -458,7 +471,7 @@ def install_package_for_language_pair(from_code: str, to_code: str) -> bool:
     return True
 
 
-def load_available_packages() -> list[Package]:
+def load_available_packages() -> list[AvailablePackage]:
     """Deprecated 1.2, use get_available_packages"""
     info(
         "Using deprecated function load_available_packages, use get_available_packages instead"
