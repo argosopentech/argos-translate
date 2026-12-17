@@ -9,7 +9,8 @@ Install `pytest` and `pytest-socket`, then run the same model-free tests as CI:
 
 ```sh
 ARGOS_CHUNK_TYPE=NONE python -m pytest --disable-socket -v \
-  tests/test_package.py tests/test_tokenizer.py tests/test_translate.py
+  tests/test_package.py tests/test_tokenizer.py tests/test_translate.py \
+  tests/test_cache_concurrency.py
 ```
 
 CI uses Ubuntu and Python 3.11. Dependency installation needs internet access;
@@ -17,6 +18,13 @@ the tests block sockets and use local fixtures and mocked translations. Keep the
 explicit file list: `test_english_translations.py` requires installed models, and
 `integration-tests/` contains separate manual scripts. Add new model-free test
 files to `.github/workflows/python-package.yml` as needed.
+
+## Type checking
+
+Install `mypy`, then run `./scripts/type_check.sh` from the repository root.
+`mypy.ini` limits missing-import exceptions to the runtime NLP dependencies
+that do not consistently ship typing information. Install the runtime dependencies
+separately to run tests; a passing type check does not verify their availability.
 
 ## Formatting
 

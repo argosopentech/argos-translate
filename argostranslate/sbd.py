@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from difflib import SequenceMatcher
+from threading import Lock
 from typing import List
 
 try:
@@ -14,7 +15,8 @@ try:
 except ImportError:
     stanza = None
 
-from minisbd import SBDetect, models as minisbd_models
+from minisbd import SBDetect
+from minisbd import models as minisbd_models
 
 from argostranslate import package, settings
 from argostranslate.networking import cache_spacy
@@ -22,6 +24,7 @@ from argostranslate.package import Package
 from argostranslate.utils import info, warning
 
 minisbd_models.cache_dir = str(settings.data_dir / "minisbd")
+
 
 def get_stanza_processors(lang_code: str, resources: dict) -> str:
     """Get appropriate processors for a language, including MWT if available."""
@@ -68,7 +71,9 @@ class SpacySentencizerSmall(ISentenceBoundaryDetectionModel):
         """
         self.pkg = pkg
         if spacy is None:
-            raise RuntimeError("SpaCy is not installed. Install spacy or change ChunkType settings")
+            raise RuntimeError(
+                "SpaCy is not installed. Install spacy or change ChunkType settings"
+            )
 
         if pkg.packaged_sbd_path is not None and "spacy" in str(pkg.packaged_sbd_path):
             self.nlp = spacy.load(pkg.packaged_sbd_path, exclude=["parser"])
@@ -93,7 +98,6 @@ class MiniSBDSentencizer(ISentenceBoundaryDetectionModel):
         "zt": "zh-hant",
         "zh": "zh-hans",
         "pb": "pt",
-
         # Fallback languages, a model for these is not available
         # so we map to a close language
         "az": "tr",
@@ -110,30 +114,35 @@ class MiniSBDSentencizer(ISentenceBoundaryDetectionModel):
         model_file = None
 
         if sbd_path.exists():
-            model_files = [f for f in os.listdir(sbd_path) if f.endswith('.onnx')]
+            model_files = [f for f in os.listdir(sbd_path) if f.endswith(".onnx")]
             if model_files:
                 model_file = str(sbd_path / model_files[0])
-        
+
         if model_file is not None:
             # Use provided model
             lang = model_file
         else:
             # Download/use cached models from MiniSBD
-            lang = self.LANGUAGE_CODE_MAPPING.get(
-                pkg.from_code, pkg.from_code
-            )
+            lang = self.LANGUAGE_CODE_MAPPING.get(pkg.from_code, pkg.from_code)
 
             # Fallback to English
             if lang not in minisbd_models.list_models():
-                warning(f"{self.pkg.from_code} is not available in MiniSBD, falling back to en")
+                warning(
+                    f"{self.pkg.from_code} is not available in MiniSBD, falling back to en"
+                )
                 lang = "en"
-        
+
         self.lang = lang
         self.detector = None
+        self._init_lock = Lock()
 
     def lazy_detector(self):
         if self.detector is None:
-            self.detector = SBDetect(self.lang, use_gpu=settings.device == "cuda")
+            with self._init_lock:
+                if self.detector is None:
+                    self.detector = SBDetect(
+                        self.lang, use_gpu=settings.device == "cuda"
+                    )
         return self.detector
 
     def split_sentences(self, text: str) -> List[str]:
@@ -157,16 +166,19 @@ class StanzaSentencizer(ISentenceBoundaryDetectionModel):
         )
 
         self.stanza_pipeline = None
-    
+        self._init_lock = Lock()
+
     def lazy_pipeline(self):
         if self.stanza_pipeline is None:
-            self.stanza_pipeline = stanza.Pipeline(
-                lang=self.stanza_lang_code,
-                dir=str(self.pkg.package_path / "stanza"),
-                processors="tokenize",
-                use_gpu=settings.device == "cuda",
-                logging_level="WARNING",
-            )
+            with self._init_lock:
+                if self.stanza_pipeline is None:
+                    self.stanza_pipeline = stanza.Pipeline(
+                        lang=self.stanza_lang_code,
+                        dir=str(self.pkg.package_path / "stanza"),
+                        processors="tokenize",
+                        use_gpu=settings.device == "cuda",
+                        logging_level="WARNING",
+                    )
         return self.stanza_pipeline
 
     def split_sentences(self, text: str) -> List[str]:
@@ -237,8 +249,7 @@ def process_seq2seq_sbd(input_text: str, sbd_translated_guess: str) -> int:
         best_ratio = 0.0
         for i in range(len(input_text) + 1):
             candidate_sentence = input_text[:i]
-            sm = SequenceMatcher()
-            sm.set_seqs(candidate_sentence, sbd_translated_guess)
+            sm = SequenceMatcher(None, candidate_sentence, sbd_translated_guess)
             ratio = sm.ratio()
             if i == 0 or ratio > best_ratio:
                 best_index = i
