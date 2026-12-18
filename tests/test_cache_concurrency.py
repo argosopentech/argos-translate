@@ -217,3 +217,17 @@ def test_concurrent_graph_lookups_share_one_build(monkeypatch):
         assert reader.call_count == 1
     finally:
         translate.get_installed_languages.cache_clear()
+
+
+@pytest.mark.parametrize("cpus, expected", [({1, 3}, 2), ({0, 1, 2, 3}, None)])
+def test_minisbd_threads_respect_cpu_affinity(tmp_path, monkeypatch, cpus, expected):
+    pkg = SimpleNamespace(package_path=tmp_path, from_code="en")
+    monkeypatch.setattr(sbd.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(sbd.os, "sched_getaffinity", lambda pid: cpus, raising=False)
+    monkeypatch.setattr(sbd.minisbd_models, "list_models", lambda: ["en"])
+    constructor = Mock()
+    monkeypatch.setattr(sbd, "SBDetect", constructor)
+
+    sbd.MiniSBDSentencizer(pkg).lazy_detector()
+
+    assert constructor.call_args.kwargs.get("max_threads") == expected

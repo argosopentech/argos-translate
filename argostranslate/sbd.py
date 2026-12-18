@@ -140,8 +140,20 @@ class MiniSBDSentencizer(ISentenceBoundaryDetectionModel):
         if self.detector is None:
             with self._init_lock:
                 if self.detector is None:
+                    # An explicit pool size stops ONNX Runtime pinning workers
+                    # to host CPUs outside the process affinity mask.
+                    max_threads = None
+                    try:
+                        allowed = len(os.sched_getaffinity(0))
+                    except (AttributeError, OSError):
+                        pass
+                    else:
+                        if allowed < (os.cpu_count() or allowed):
+                            max_threads = allowed
                     self.detector = SBDetect(
-                        self.lang, use_gpu=settings.device == "cuda"
+                        self.lang,
+                        use_gpu=settings.device == "cuda",
+                        max_threads=max_threads,
                     )
         return self.detector
 
