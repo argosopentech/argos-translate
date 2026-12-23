@@ -171,6 +171,18 @@ def test_get_installed_packages_uses_configured_directories(tmp_path, monkeypatc
     assert package.get_installed_packages(tmp_path) == []
 
 
+def test_get_installed_packages_skips_directories_without_metadata(tmp_path):
+    model = tmp_path / "translate-en_es"
+    model.mkdir()
+    (model / "metadata.json").write_text("{}")
+    resource_forks = tmp_path / "__MACOSX" / "translate-en_es"
+    resource_forks.mkdir(parents=True)
+    (resource_forks / "._metadata.json").write_bytes(b"\x00\x05\x16\x07")
+
+    packages = package.get_installed_packages(tmp_path)
+    assert [pkg.package_path for pkg in packages] == [model]
+
+
 def test_metadata_keeps_source_and_target_languages_separate():
     pkg = package.IPackage()
     pkg.load_metadata_from_json({
