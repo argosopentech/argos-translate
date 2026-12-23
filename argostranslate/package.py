@@ -353,6 +353,7 @@ def get_installed_packages(path: Path = None) -> list[Package]:
     ``~/.local/share/argos-translate/packages``. ``ARGOS_PACKAGES_DIR``
     overrides the installed package directory; XDG data overrides also apply.
     An explicit path searches only that directory.
+    Directories without metadata.json are skipped.
 
     Args:
         path: Path to look for installed package directories in.
@@ -364,7 +365,7 @@ def get_installed_packages(path: Path = None) -> list[Package]:
         packages_path = settings.package_dirs if path is None else [Path(path)]
         for directory in packages_path:
             for path in directory.iterdir():
-                if path.is_dir():
+                if (path / "metadata.json").is_file():
                     to_return.append(Package(path))
         return to_return
 
